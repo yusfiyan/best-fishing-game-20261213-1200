@@ -1,29 +1,26 @@
-// Tide Ledger — the rules. A day runs 06:00 to 18:00 across 3 depth zones and
-// 4 tide windows. The chain the player reads: pick a zone and a bait, cast,
-// wait for a bite the tide allows, fight the fish on a tension meter (too
-// tight snaps the line, too slack shakes the hook loose), land it into a hold
-// whose freshness — and value — drains by the hour, then sell at the shop and
-// buy gear that opens deeper water. Deep fish pay best but fight long, wear
-// the line, and spoil if the boat stays out too late.
+// Tide Ledger — the world: one 7-day season of fishing days, 06:00 to
+// 18:00, across 3 depth zones, 4 tide windows and 3 weathers. The chain
+// the player reads: pick a zone and a bait under the day's weather, cast
+// (the wind moves the landing), wait for a bite the tide and weather
+// allow, fight the fish on the tension meter (fight.js), land it into a
+// hold whose freshness drains by the hour, then sell at the harbor shop
+// (shop.js) and read the day in the ledger (ledger.js). Deep fish pay
+// best but fight long, wear the line, and spoil if the boat stays out
+// too late. This file owns the clock, the cast and the bite; the fight,
+// the shop and the ledger keep their own rules.
 
 import {
-  BAITS, CAMPAIGN_DAYS, COOLERS, DAY_END_MIN, DAY_START_MIN, FIGHT, LANTERN,
-  LICENSE_PRICE, LINES, MIN_PER_SEC, RODS, SPECIES, START_COINS, ZONES, tideAt,
+  BAITS, CAMPAIGN_DAYS, COOLERS, DAY_END_MIN, DAY_START_MIN, EV_BITE, EV_CAST,
+  EV_CATCH, EV_DAYEND, EV_ESCAPE, EV_HOOK, EV_SNAP, EV_SPLASH, FIGHT, MIN_PER_SEC,
+  RODS, START_COINS, ZONES,
 } from './config.js';
+import { bobberX, startFight, stepFight } from './fight.js';
+import { closeDayLedger, valueOf } from './ledger.js';
 import { makeRng } from './random.js';
-
-export const EV_CAST = 1;
-export const EV_BITE = 2;
-export const EV_HOOK = 4;
-export const EV_CATCH = 8;
-export const EV_SNAP = 16;
-export const EV_ESCAPE = 32;
-export const EV_SPLASH = 64;
-export const EV_COIN = 128;
-export const EV_DAYEND = 256;
-export const EV_BUY = 512;
-
-const speciesById = new Map(SPECIES.map((s) => [s.id, s]));
+import { buyItem, sellHold } from './shop.js';
+import { SPECIES, speciesBiteWeight, speciesBitingNow, speciesById } from './species.js';
+import { tideAt } from './tides.js';
+import { castDrift, currentWeather, weatherBiteMultiplier } from './weather.js';
 
 export function createWorld(seed = 1) {
   const world = {
@@ -39,7 +36,10 @@ export function createWorld(seed = 1) {
     baitStock: { worm: 12, shrimp: 6, squid: 2 },
     zone: 0,
     bait: 'worm',
+    weather: 'calm',
+    weatherOverride: null,
     hold: [],
+    daySales: [],
     lineWear: 0,
     held: false,
     charge: 0,
@@ -60,8 +60,10 @@ export function createWorld(seed = 1) {
     particles: [],
     verdict: null,
     events: 0,
+    uiRegions: [],
   };
   for (const s of SPECIES) world.collection[s.id] = { count: 0, bestKg: 0 };
+  world.weather = currentWeather(world).id;
   refreshAmbient(world, true);
   return world;
 }
@@ -76,26 +78,8 @@ export function clockText(world) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
-export function freshnessOf(world, fish) {
-  const decay = COOLERS[world.gear.cooler].decay;
-  const aged = (world.minute - fish.caughtMin) / 540;
-  return Math.max(0.3, Math.min(1, 1 - aged * decay));
-}
-
-export function valueOf(world, fish) {
-  const species = speciesById.get(fish.speciesId);
-  return Math.max(1, Math.round(fish.kg * species.price * freshnessOf(world, fish)));
-}
-
-export function holdValue(world) {
-  return world.hold.reduce((sum, fish) => sum + valueOf(world, fish), 0);
-}
-
-export function safeTension(world) {
-  return LINES[world.gear.line].safe - world.lineWear * 0.25;
-}
-
 function say(world, text) {
+  if (!text) return;
   world.message = text;
   world.messageT = 3.2;
 }
@@ -105,9 +89,9 @@ function splash(world, x, y, n, spread = 60) {
     world.particles.push({
       x, y,
       vx: world.rng.range(-spread, spread),
-      vy: world.rng.range(-190, -60),
-      life: world.rng.range(0.35, 0.8),
-      maxLife: 0.8,
+      vy: world.rng.range(-210, -60),
+      life: world.rng.range(0.35, 0.85),
+      maxLife: 0.85,
       kind: 'drop',
     });
   }
@@ -115,40 +99,48 @@ function splash(world, x, y, n, spread = 60) {
   world.events |= EV_SPLASH;
 }
 
-// Ambient fish the renderer draws under the boat: the species the current
-// zone and tide actually hold, so the water itself teaches the chart.
+// Ambient fish under the boat: every zone shows its own species, the
+// current zone fuller and brighter, so the water itself teaches the chart
+// — and the Deep Trench glows with its lanternfish instead of sitting dark.
 function refreshAmbient(world, force = false) {
   const tide = tideNow(world).id;
-  const pool = SPECIES.filter((s) => s.zone === world.zone);
   world.ambient = [];
-  for (const species of pool) {
+  let slot = 0;
+  for (const species of SPECIES) {
     const active = species.tides.includes(tide);
-    const count = active ? world.rng.int(2, 4) : world.rng.int(0, 1);
+    const here = species.zone === world.zone;
+    const count = here ? (active ? world.rng.int(2, 3) : world.rng.int(0, 1)) : 1;
     for (let i = 0; i < count; i++) {
       const zone = ZONES[species.zone];
+      // Spread the shoal across the water in slots so species do not pile
+      // onto one another at the right edge.
+      const x = 545 + ((slot * 89) % 650) + world.rng.range(-12, 12);
+      slot += 1;
       world.ambient.push({
         speciesId: species.id,
-        x: world.rng.range(520, 1220),
+        x,
         y: world.rng.range(zone.top + 26, zone.bottom - 18),
         dir: world.rng.chance(0.5) ? 1 : -1,
         speed: world.rng.range(14, 34),
         phase: world.rng.range(0, Math.PI * 2),
+        here,
       });
     }
   }
   if (force) world.ambientT = 0;
 }
 
+// The current zone's species with their bite weights: rarity × tide window
+// × bait match × weather multiplier × lantern bonus.
 export function activeSpecies(world) {
   const tide = tideNow(world).id;
   const bait = BAITS.find((b) => b.id === world.bait);
-  return SPECIES.filter((s) => s.zone === world.zone).map((species) => {
-    let weight = species.rarity;
-    weight *= species.tides.includes(tide) ? 1 : 0.1;
-    weight *= bait && bait.zone === world.zone ? 1.6 : 0.35;
-    if (world.gear.lantern && tide === 'falling') weight *= 1.4;
-    return { species, weight, biting: species.tides.includes(tide) };
-  });
+  const weatherMult = weatherBiteMultiplier(world.weather, world.zone);
+  return SPECIES.filter((s) => s.zone === world.zone).map((species) => ({
+    species,
+    weight: speciesBiteWeight(species, tide, weatherMult, bait && bait.zone === world.zone, world.gear.lantern),
+    biting: speciesBitingNow(species, tide),
+  }));
 }
 
 export function setHeld(world, held) {
@@ -185,9 +177,10 @@ export function press(world) {
 export function release(world) {
   if (world.phase !== 'charge') return;
   const rod = RODS[world.gear.rod];
-  const dist = 6 + world.charge * 22 * rod.cast;
+  const drift = castDrift(world);
+  const dist = Math.max(4, 6 + world.charge * 22 * rod.cast + drift);
   world.baitStock[world.bait] -= 1;
-  world.cast = { dist, bobberDip: 0 };
+  world.cast = { dist, bobberDip: 0, drift };
   world.phase = 'wait';
   const actives = activeSpecies(world);
   const totalWeight = actives.reduce((sum, a) => sum + a.weight, 0);
@@ -202,37 +195,17 @@ export function release(world) {
   };
   splash(world, bobberX(world), 152, 7, 40);
   world.events |= EV_CAST;
-}
-
-export function bobberX(world) {
-  const dist = world.fight ? world.fight.dist : world.cast ? world.cast.dist : 14;
-  return 489 + dist * 17.5;
+  if (Math.abs(drift) >= 1) {
+    say(world, drift > 0 ? `The wind carried it ${drift.toFixed(1)} m long.` : `The wind pushed it ${Math.abs(drift).toFixed(1)} m short.`);
+  }
 }
 
 function hookFish(world) {
   const species = speciesById.get(world.bite.speciesId);
   const kg = world.bite.kg;
-  const sizeFactor = 0.7 + (kg / species.kg[1]) * 0.6;
-  world.fight = {
-    speciesId: species.id,
-    kg,
-    dist: world.cast.dist,
-    tension: 34,
-    stamina: species.strength * 14 * sizeFactor,
-    staminaMax: species.strength * 14 * sizeFactor,
-    hook: 100,
-    mode: 'run',
-    modeT: world.rng.range(1.6, 2.6),
-    snapT: 0,
-    leapT: 0,
-    depth: 0.75,
-    pull: species.strength * sizeFactor,
-  };
   world.bite = null;
-  world.phase = 'fight';
   world.events |= EV_HOOK;
-  splash(world, bobberX(world), 152, 10, 70);
-  say(world, `${species.name} on! Hold to reel — ease off when the meter reddens.`);
+  startFight(world, species, kg, { splash, say });
 }
 
 function landFish(world) {
@@ -281,84 +254,7 @@ function loseFish(world, snapped) {
   }
 }
 
-function nextFightMode(world) {
-  const fight = world.fight;
-  const species = speciesById.get(fight.speciesId);
-  const tired = fight.stamina <= 0;
-  const table = [
-    ['run', species.shape.pattern === 'ray' ? 5 : 4],
-    ['rest', tired ? 6 : 2.2],
-    ['shake', species.shape.pattern === 'eel' ? 4.5 : 2],
-    ['surge', species.id === 'glassgar' || species.id === 'runner' ? 4 : 1.6],
-  ];
-  const mode = world.rng.pickWeighted(table, (entry) => entry[1])[0];
-  fight.mode = mode;
-  fight.modeT = mode === 'surge' ? world.rng.range(0.6, 0.95)
-    : mode === 'shake' ? world.rng.range(0.9, 1.4)
-    : world.rng.range(1.4, 2.8);
-  if (mode === 'surge' && fight.dist < 9 && world.rng.chance(0.7)) {
-    fight.leapT = 0.55;
-    splash(world, bobberX(world), 152, 12, 80);
-  }
-}
-
-function stepFight(world, dt) {
-  const fight = world.fight;
-  const rod = RODS[world.gear.rod];
-  const line = LINES[world.gear.line];
-  fight.modeT -= dt;
-  if (fight.modeT <= 0) nextFightMode(world);
-  if (fight.leapT > 0) fight.leapT -= dt;
-
-  const tired = fight.stamina <= 0;
-  const modePull = fight.mode === 'surge' ? 1.7 : fight.mode === 'run' ? 1.15 : fight.mode === 'shake' ? 0.55 : 0.3;
-  if (world.held) {
-    fight.tension += (fight.pull * 8.5 * modePull + 13) * (tired ? 0.4 : 1) * dt;
-    const reelRate = FIGHT.reelBase * rod.reel * (tired ? 1.7 : 0.5) * (fight.tension > FIGHT.redFrom ? 0.72 : 1);
-    fight.dist -= reelRate * dt;
-  } else {
-    fight.tension -= 48 * dt;
-    if ((fight.mode === 'run' || fight.mode === 'surge') && !tired) {
-      fight.dist += (0.9 + fight.pull * 0.22) * dt;
-    }
-  }
-  fight.tension = Math.max(0, Math.min(140, fight.tension));
-
-  if (fight.mode === 'run' || fight.mode === 'surge') {
-    fight.stamina -= (fight.mode === 'surge' ? 7.5 : 4.5) * dt;
-  }
-  if (fight.tension > 60) fight.stamina -= (fight.tension - 60) * 0.07 * dt;
-  if (fight.mode === 'rest') fight.stamina += 1.1 * dt;
-  fight.stamina = Math.max(0, Math.min(fight.staminaMax, fight.stamina));
-
-  if (fight.mode === 'shake') {
-    fight.hook -= (fight.tension < FIGHT.slackDanger ? 30 : 3.5) * dt;
-  } else if (fight.tension < 8) {
-    fight.hook -= 6 * dt;
-  } else {
-    fight.hook = Math.min(100, fight.hook + 2.5 * dt);
-  }
-
-  if (fight.tension > FIGHT.redFrom) {
-    world.lineWear = Math.min(100, world.lineWear + (fight.tension - FIGHT.redFrom) * 0.06 * line.wearRate * dt);
-  }
-  if (fight.tension > safeTension(world)) {
-    fight.snapT += dt;
-    if (fight.snapT > 0.35) {
-      loseFish(world, true);
-      return;
-    }
-  } else {
-    fight.snapT = Math.max(0, fight.snapT - dt * 2);
-  }
-
-  fight.depth = Math.max(0.12, Math.min(0.95, fight.dist / 34));
-  if (fight.hook <= 0) {
-    loseFish(world, false);
-    return;
-  }
-  if (fight.dist <= 1.2) landFish(world);
-}
+const fightHooks = { splash, say, land: landFish, lose: loseFish };
 
 export function chooseZone(world, index) {
   if (world.phase !== 'plan' || world.shopOpen) return;
@@ -394,79 +290,16 @@ export function toggleLog(world) {
 }
 
 export function sellAll(world) {
-  if (world.hold.length === 0) {
-    say(world, 'The hold is empty — nothing to sell.');
-    return;
-  }
-  const total = holdValue(world);
-  const count = world.hold.length;
-  world.coins += total;
-  world.totalEarned += total;
-  world.dayEarned += total;
-  world.hold = [];
-  world.events |= EV_COIN;
-  say(world, `Sold ${count} fish for ${total} coins. The ledger smiles.`);
+  say(world, sellHold(world));
 }
 
 export function buy(world, kind, index) {
-  if (kind === 'bait') {
-    const bait = BAITS[index];
-    if (world.coins < bait.price) { say(world, `Not enough coins for ${bait.name}.`); return; }
-    world.coins -= bait.price;
-    world.baitStock[bait.id] += bait.pack;
-    world.events |= EV_BUY;
-    say(world, `Bought ${bait.pack} × ${bait.name}.`);
-    return;
-  }
-  if (kind === 'lantern') {
-    if (world.gear.lantern) { say(world, 'The lantern already hangs on the bow.'); return; }
-    if (world.coins < LANTERN.price) { say(world, 'Not enough coins for the lantern.'); return; }
-    world.coins -= LANTERN.price;
-    world.gear.lantern = true;
-    world.events |= EV_BUY;
-    say(world, 'Harbor Lantern lit — falling-tide fish come closer.');
-    return;
-  }
-  if (kind === 'license') {
-    if (world.coins < LICENSE_PRICE) { say(world, `The Harbor License costs ${LICENSE_PRICE} coins.`); return; }
-    world.coins -= LICENSE_PRICE;
-    world.verdict = { won: true, day: world.day, earned: world.totalEarned };
-    world.shopOpen = false;
-    world.phase = 'verdict';
-    world.events |= EV_COIN;
-    return;
-  }
-  const ladders = { rod: RODS, line: LINES, cooler: COOLERS };
-  const ladder = ladders[kind];
-  const current = world.gear[kind];
-  if (index !== current + 1 || index >= ladder.length) return;
-  const item = ladder[index];
-  if (world.coins < item.price) { say(world, `Not enough coins for the ${item.name}.`); return; }
-  world.coins -= item.price;
-  world.gear[kind] = index;
-  world.events |= EV_BUY;
-  say(world, `${item.name} fitted — ${item.blurb}.`);
+  say(world, buyItem(world, kind, index));
 }
 
 export function endDay(world) {
   if (world.phase === 'title' || world.phase === 'verdict') return;
-  let scraps = 0;
-  if (world.hold.length > 0) {
-    scraps = world.hold.reduce((sum, fish) => {
-      const species = speciesById.get(fish.speciesId);
-      return sum + Math.max(1, Math.round(fish.kg * species.price * 0.3));
-    }, 0);
-    world.coins += scraps;
-    world.totalEarned += scraps;
-    world.dayEarned += scraps;
-    world.hold = [];
-  }
-  world.ledger.push({
-    day: world.day,
-    catches: world.dayCatches,
-    earned: world.dayEarned,
-    scraps,
-  });
+  closeDayLedger(world);
   world.events |= EV_DAYEND;
   world.shopOpen = false;
   world.logOpen = false;
@@ -485,6 +318,7 @@ export function endDay(world) {
   world.dayEarned = 0;
   world.lineWear = 0;
   world.phase = 'plan';
+  world.weather = currentWeather(world).id;
   refreshAmbient(world);
   say(world, `Day ${world.day} dawns. Fresh line, fresh tide. ${CAMPAIGN_DAYS - world.day + 1} days to the license.`);
 }
@@ -525,6 +359,14 @@ export function step(world, dt) {
       return world.events;
     }
   }
+  const weatherId = currentWeather(world).id;
+  if (weatherId !== world.weather) {
+    world.weather = weatherId;
+    if (world.phase === 'plan') {
+      const weather = currentWeather(world);
+      say(world, `The weather turns: ${weather.name}. ${weather.lines[0]}`);
+    }
+  }
 
   if (world.phase === 'charge') {
     world.charge = Math.min(1, world.charge + dt / 0.9);
@@ -559,7 +401,7 @@ export function step(world, dt) {
       say(world, `Too slow — the ${species.name} spat the bait. Strike on the dip.`);
     }
   } else if (world.phase === 'fight') {
-    stepFight(world, dt);
+    stepFight(world, dt, fightHooks);
   }
   return world.events;
 }

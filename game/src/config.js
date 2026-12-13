@@ -1,6 +1,8 @@
-// Tide Ledger — static data: the 3 depth zones, the 4 tide windows, 3 baits,
-// 12 species and the shop's upgrade ladders. Every number the game balances on
-// lives here so world.js can stay about rules, not tables.
+// Tide Ledger — shared constants: the field, the day clock, the 3 depth
+// zones, 3 baits, the shop's upgrade ladders, fight tuning and the event
+// flags the sound layer listens to. Species live in species.js, tide windows
+// in tides.js, weather in weather.js — this file is only numbers every
+// other module agrees on.
 
 export const FIELD = { width: 1280, height: 480, surfaceY: 150 };
 export const STEP = 1 / 60;
@@ -14,19 +16,17 @@ export const CAMPAIGN_DAYS = 7;
 export const LICENSE_PRICE = 600;
 export const START_COINS = 40;
 
-// Four tide windows; each species bites only inside its own windows, so the
-// clock is a real choice, not decoration.
-export const TIDES = [
-  { id: 'dawn', name: 'Dawn Slack', from: 360, to: 540, note: 'calm water, deep fish rise' },
-  { id: 'rising', name: 'Rising Tide', from: 540, to: 720, note: 'baitfish push inshore' },
-  { id: 'high', name: 'High Water', from: 720, to: 900, note: 'reef fish feed hard' },
-  { id: 'falling', name: 'Falling Tide', from: 900, to: 1080, note: 'last light, big fish move' },
-];
-
-export function tideAt(minute) {
-  for (const tide of TIDES) if (minute >= tide.from && minute < tide.to) return tide;
-  return TIDES[TIDES.length - 1];
-}
+// Event flags step() returns each frame; main.js turns them into sounds.
+export const EV_CAST = 1;
+export const EV_BITE = 2;
+export const EV_HOOK = 4;
+export const EV_CATCH = 8;
+export const EV_SNAP = 16;
+export const EV_ESCAPE = 32;
+export const EV_SPLASH = 64;
+export const EV_COIN = 128;
+export const EV_DAYEND = 256;
+export const EV_BUY = 512;
 
 // Three depth zones. Travelling between them costs 20 minutes of daylight;
 // the Deep Trench needs a rod of tier 1 or better.
@@ -40,24 +40,6 @@ export const BAITS = [
   { id: 'worm', name: 'Garden Worm', zone: 0, pack: 10, price: 8, blurb: 'shallows staple' },
   { id: 'shrimp', name: 'Reef Shrimp', zone: 1, pack: 8, price: 20, blurb: 'reef fish cannot resist' },
   { id: 'squid', name: 'Glow Squid', zone: 2, pack: 5, price: 45, blurb: 'lights the trench' },
-];
-
-// 12 species. price is coins per kilo at full freshness; strength drives the
-// fight (pull and stamina); weight scales both. shape feeds the renderer:
-// len/height in body units, pattern one of plain|stripes|spots|glow|eel|ray.
-export const SPECIES = [
-  { id: 'minnow', name: 'Glass Minnow', zone: 0, tides: ['dawn', 'rising'], kg: [0.05, 0.3], price: 6, strength: 1, rarity: 30, color: '#bfe3ea', belly: '#eef9fb', shape: { len: 26, h: 9, pattern: 'plain' }, blurb: 'barely a mouthful, always biting' },
-  { id: 'copperfin', name: 'Copperfin', zone: 0, tides: ['rising', 'high'], kg: [0.3, 1.2], price: 9, strength: 2, rarity: 24, color: '#d98a4b', belly: '#f6d9b8', shape: { len: 38, h: 15, pattern: 'stripes' }, blurb: 'copper flank, honest pull' },
-  { id: 'mudperch', name: 'Mud Perch', zone: 0, tides: ['dawn', 'falling'], kg: [0.4, 1.5], price: 8, strength: 3, rarity: 20, color: '#8a7a52', belly: '#d8cba4', shape: { len: 40, h: 17, pattern: 'spots' }, blurb: 'stubborn for its size' },
-  { id: 'moonperch', name: 'Moon Perch', zone: 1, tides: ['dawn', 'high'], kg: [0.8, 2.5], price: 14, strength: 4, rarity: 18, color: '#c9d4e8', belly: '#f2f5fb', shape: { len: 46, h: 19, pattern: 'plain' }, blurb: 'pale as the moon it follows' },
-  { id: 'ember', name: 'Ember Snapper', zone: 1, tides: ['rising', 'falling'], kg: [1.0, 3.5], price: 18, strength: 5, rarity: 15, color: '#e0583a', belly: '#ffb59a', shape: { len: 52, h: 21, pattern: 'stripes' }, blurb: 'fights like it is on fire' },
-  { id: 'glassgar', name: 'Glass Gar', zone: 1, tides: ['high'], kg: [0.6, 2.0], price: 16, strength: 4, rarity: 12, color: '#a8d8c8', belly: '#e6f5ee', shape: { len: 62, h: 11, pattern: 'plain' }, blurb: 'all speed, sudden surges' },
-  { id: 'stonebass', name: 'Stone Bass', zone: 1, tides: ['dawn', 'falling'], kg: [2.0, 5.0], price: 15, strength: 6, rarity: 11, color: '#6b7a72', belly: '#b9c4ba', shape: { len: 56, h: 24, pattern: 'spots' }, blurb: 'a rock that swims away' },
-  { id: 'runner', name: 'Tide Runner', zone: 2, tides: ['rising'], kg: [2.0, 6.0], price: 26, strength: 7, rarity: 9, color: '#3a7bd5', belly: '#bcd9f7', shape: { len: 64, h: 20, pattern: 'stripes' }, blurb: 'runs with the flood, hard' },
-  { id: 'eel', name: 'Lantern Eel', zone: 2, tides: ['falling', 'dawn'], kg: [1.0, 4.0], price: 30, strength: 6, rarity: 8, color: '#7a5fa8', belly: '#cdbcf0', shape: { len: 78, h: 10, pattern: 'eel' }, blurb: 'shakes the hook loose' },
-  { id: 'ray', name: 'Velvet Ray', zone: 2, tides: ['high'], kg: [3.0, 9.0], price: 34, strength: 8, rarity: 6, color: '#5a4a6b', belly: '#a08bb5', shape: { len: 70, h: 12, pattern: 'ray' }, blurb: 'a slow, heavy wing' },
-  { id: 'lanternfish', name: 'Abyss Lanternfish', zone: 2, tides: ['dawn', 'falling'], kg: [0.5, 1.5], price: 60, strength: 5, rarity: 4, color: '#2e4a7a', belly: '#7fb2e8', shape: { len: 40, h: 15, pattern: 'glow' }, blurb: 'carries its own light' },
-  { id: 'grandfather', name: 'Old Grandfather', zone: 2, tides: ['falling'], kg: [8.0, 20.0], price: 45, strength: 10, rarity: 1.5, color: '#4a5d3a', belly: '#a9bd8f', shape: { len: 92, h: 34, pattern: 'spots' }, blurb: 'the trench keeps one legend' },
 ];
 
 // Upgrade ladders. Each tier changes the cast, the fight or the hold, so coins
@@ -79,10 +61,13 @@ export const COOLERS = [
 ];
 export const LANTERN = { name: 'Harbor Lantern', price: 50, blurb: 'falling-tide bites +40%' };
 
+// Fight tuning: the tension ceiling, where the meter reddens, how long the
+// strike window lasts, and how slack a shaking fish needs to work loose.
 export const FIGHT = {
   snapAt: 100,        // tension ceiling before line-tier bonus
   redFrom: 78,        // meter turns red here; wear accrues above it
   hookWindowSec: 0.75,
   reelBase: 3.4,      // metres per second at full reel, fresh fish resisting
   slackDanger: 22,    // below this tension a shaking fish works the hook loose
+  leapSec: 0.6,       // how long a surging fish stays airborne
 };

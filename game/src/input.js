@@ -25,6 +25,7 @@ export function attachInput(canvas, world, onFirstGesture) {
     else if (action.type === 'sell') sellAll(world);
     else if (action.type === 'buy') buy(world, action.kind, action.index);
     else if (action.type === 'endday') endDay(world);
+    else if (action.type === 'log') toggleLog(world);
   }
 
   function regionAt(clientX, clientY) {

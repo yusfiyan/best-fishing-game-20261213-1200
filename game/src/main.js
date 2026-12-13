@@ -1,8 +1,11 @@
 // Tide Ledger — entry point. Wires the world, the renderer, input and sound
 // into one fixed-step loop. ?seed=N replays a day; ?shot=plan|fight|catch|shop
-// stages the screenshot scenes.
+// stages the screenshot scenes and holds the frame still for the camera.
 
-import { STEP } from './config.js';
+import {
+  EV_BITE, EV_BUY, EV_CAST, EV_CATCH, EV_COIN, EV_DAYEND, EV_ESCAPE, EV_HOOK,
+  EV_SNAP, EV_SPLASH, STEP,
+} from './config.js';
 import { attachInput } from './input.js';
 import { draw } from './render.js';
 import { stageShot } from './shots.js';
@@ -10,10 +13,7 @@ import {
   initSound, playBite, playBuy, playCast, playCatch, playCoin, playDayEnd,
   playEscape, playHook, playSnap, playSplash, setReel,
 } from './sound.js';
-import {
-  EV_BITE, EV_BUY, EV_CAST, EV_CATCH, EV_COIN, EV_DAYEND, EV_ESCAPE, EV_HOOK,
-  EV_SNAP, EV_SPLASH, createWorld, step,
-} from './world.js';
+import { createWorld, step } from './world.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -53,9 +53,13 @@ function frame(now) {
   acc += Math.min(0.25, (now - last) / 1000);
   last = now;
   let events = 0;
-  while (acc >= STEP) {
-    events |= step(world, STEP);
-    acc -= STEP;
+  // A staged screenshot scene holds its frame: the leap stays mid-air and
+  // the spray stays up, exactly as shots.js composed them.
+  if (!shot) {
+    while (acc >= STEP) {
+      events |= step(world, STEP);
+      acc -= STEP;
+    }
   }
   playEvents(events);
   setReel(!world.muted && world.phase === 'fight' && world.held, world.fight ? world.fight.tension : 0);
