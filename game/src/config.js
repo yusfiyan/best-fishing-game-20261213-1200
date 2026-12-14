@@ -27,6 +27,11 @@ export const EV_SPLASH = 64;
 export const EV_COIN = 128;
 export const EV_DAYEND = 256;
 export const EV_BUY = 512;
+export const EV_PERFECT = 1024;
+
+// A strike inside the first slice of the bite window is a PERFECT STRIKE:
+// the fish starts tired and lands as a clean catch worth 15% more.
+export const CLEAN_BONUS = 0.15;
 
 // Three depth zones. Travelling between them costs 20 minutes of daylight;
 // the Deep Trench needs a rod of tier 1 or better.
@@ -46,7 +51,7 @@ export const BAITS = [
 // visibly change what a day can earn.
 export const RODS = [
   { name: 'Bamboo Rod', price: 0, cast: 1.0, reel: 1.0, blurb: 'grandfather\'s bamboo' },
-  { name: 'Fiberglass Rod', price: 80, cast: 1.3, reel: 1.1, blurb: 'reaches the trench' },
+  { name: 'Fiberglass Rod', price: 70, cast: 1.3, reel: 1.1, blurb: 'reaches the trench' },
   { name: 'Carbon Rod', price: 200, cast: 1.6, reel: 1.3, blurb: 'casts far, reels fast' },
 ];
 export const LINES = [
@@ -67,6 +72,7 @@ export const FIGHT = {
   snapAt: 100,        // tension ceiling before line-tier bonus
   redFrom: 78,        // meter turns red here; wear accrues above it
   hookWindowSec: 0.75,
+  perfectWindowSec: 0.25, // strike this fast for a PERFECT STRIKE
   reelBase: 3.4,      // metres per second at full reel, fresh fish resisting
   slackDanger: 22,    // below this tension a shaking fish works the hook loose
   leapSec: 0.6,       // how long a surging fish stays airborne

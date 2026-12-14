@@ -11,11 +11,12 @@
 
 import {
   BAITS, CAMPAIGN_DAYS, COOLERS, DAY_END_MIN, DAY_START_MIN, EV_BITE, EV_CAST,
-  EV_CATCH, EV_DAYEND, EV_ESCAPE, EV_HOOK, EV_SNAP, EV_SPLASH, FIGHT, MIN_PER_SEC,
+  EV_CATCH, EV_DAYEND, EV_ESCAPE, EV_HOOK, EV_PERFECT, EV_SNAP, EV_SPLASH, FIGHT, MIN_PER_SEC,
   RODS, START_COINS, ZONES,
 } from './config.js';
 import { bobberX, startFight, stepFight } from './fight.js';
 import { closeDayLedger, valueOf } from './ledger.js';
+import { matchingOrder, rollMarket, rollOrders } from './orders.js';
 import { makeRng } from './random.js';
 import { buyItem, sellHold } from './shop.js';
 import { SPECIES, speciesBiteWeight, speciesBitingNow, speciesById } from './species.js';
@@ -61,9 +62,16 @@ export function createWorld(seed = 1) {
     verdict: null,
     events: 0,
     uiRegions: [],
+    orders: [],
+    market: {},
+    shake: 0,
+    perfectFlash: 0,
+    stats: { ordersDone: 0, perfects: 0, bestKg: 0, bestSpeciesId: null },
   };
   for (const s of SPECIES) world.collection[s.id] = { count: 0, bestKg: 0 };
   world.weather = currentWeather(world).id;
+  world.orders = rollOrders(world);
+  world.market = rollMarket(world);
   refreshAmbient(world, true);
   return world;
 }
@@ -150,7 +158,7 @@ export function setHeld(world, held) {
 export function press(world) {
   if (world.phase === 'title') {
     world.phase = 'plan';
-    say(world, 'Dawn on the water. Pick a zone and bait, then hold SPACE to cast.');
+    say(world, 'Dawn on the water. Read the harbor orders, pick your water, hold SPACE to cast.');
     return;
   }
   if (world.phase === 'verdict') {
@@ -203,15 +211,27 @@ export function release(world) {
 function hookFish(world) {
   const species = speciesById.get(world.bite.speciesId);
   const kg = world.bite.kg;
+  // Struck inside the first slice of the window: a PERFECT STRIKE. The
+  // fish starts tired and lands as a clean catch worth 15% more.
+  const perfect = world.bite.window > FIGHT.hookWindowSec - FIGHT.perfectWindowSec;
   world.bite = null;
   world.events |= EV_HOOK;
-  startFight(world, species, kg, { splash, say });
+  if (perfect) {
+    world.events |= EV_PERFECT;
+    world.perfectFlash = 1.4;
+    world.stats.perfects += 1;
+  }
+  startFight(world, species, kg, { splash, say }, perfect);
 }
 
 function landFish(world) {
   const fight = world.fight;
   const species = speciesById.get(fight.speciesId);
-  const fish = { speciesId: species.id, kg: fight.kg, caughtMin: world.minute };
+  const fish = { speciesId: species.id, kg: fight.kg, caughtMin: world.minute, clean: !!fight.perfect };
+  if (fight.kg > world.stats.bestKg) {
+    world.stats.bestKg = fight.kg;
+    world.stats.bestSpeciesId = species.id;
+  }
   const record = world.collection[species.id];
   const isNew = record.count === 0;
   const isRecord = fight.kg > record.bestKg;
@@ -232,6 +252,9 @@ function landFish(world) {
     isNew,
     isRecord,
     kept,
+    clean: fish.clean,
+    legend: species.id === 'grandfather',
+    order: kept && matchingOrder(world, fish) ? true : false,
   };
   world.fight = null;
   world.cast = null;
@@ -319,14 +342,18 @@ export function endDay(world) {
   world.lineWear = 0;
   world.phase = 'plan';
   world.weather = currentWeather(world).id;
+  world.orders = rollOrders(world);
+  world.market = rollMarket(world);
   refreshAmbient(world);
-  say(world, `Day ${world.day} dawns. Fresh line, fresh tide. ${CAMPAIGN_DAYS - world.day + 1} days to the license.`);
+  say(world, `Day ${world.day} dawns. New orders on the board. ${CAMPAIGN_DAYS - world.day + 1} days to the license.`);
 }
 
 export function step(world, dt) {
   world.events = 0;
   world.time += dt;
   if (world.messageT > 0) world.messageT -= dt;
+  if (world.shake > 0) world.shake = Math.max(0, world.shake - dt);
+  if (world.perfectFlash > 0) world.perfectFlash = Math.max(0, world.perfectFlash - dt);
 
   for (const p of world.particles) {
     p.life -= dt;

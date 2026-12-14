@@ -101,6 +101,12 @@ export function playDayEnd() {
   [392, 523, 659].forEach((f, i) => tone(f, 0.3, 'triangle', 0.12, null, i * 0.12));
 }
 
+// A bright two-note chime for a PERFECT STRIKE.
+export function playPerfect() {
+  tone(1319, 0.1, 'triangle', 0.16);
+  tone(1976, 0.18, 'triangle', 0.14, null, 0.07);
+}
+
 // A soft ratchet while the player reels; pitch rises with tension.
 export function setReel(active, tension = 0) {
   if (!ctx) return;

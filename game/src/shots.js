@@ -7,6 +7,7 @@
 
 import { FIGHT, STEP } from './config.js';
 import { bobberX } from './fight.js';
+import { valueOf } from './ledger.js';
 import { setHeld, step } from './world.js';
 
 function settle(world, seconds, held = false) {
@@ -17,22 +18,26 @@ function settle(world, seconds, held = false) {
   setHeld(world, false);
 }
 
-function giveFish(world, speciesId, kg, caughtMin) {
-  world.hold.push({ speciesId, kg, caughtMin });
+function giveFish(world, speciesId, kg, caughtMin, clean = false) {
+  world.hold.push({ speciesId, kg, caughtMin, clean });
   const rec = world.collection[speciesId];
   rec.count += 1;
   rec.bestKg = Math.max(rec.bestKg, kg);
 }
 
-function giveSale(world, speciesId, kg, value, loss, fresh) {
-  world.daySales.push({ speciesId, kg, value, loss, fresh });
+function giveSale(world, speciesId, kg, value, loss, fresh, bonus = 0, clean = false) {
+  world.daySales.push({ speciesId, kg, value, loss, fresh, bonus, clean });
   const rec = world.collection[speciesId];
   rec.count += 1;
   rec.bestKg = Math.max(rec.bestKg, kg);
 }
 
-// Plan: a storm over the Kelp Reef at High Water — Moon Perch and Glass
-// Gar biting, the trench tempting at +40%, rain in the sky.
+function setOrder(speciesId, need, minKg, filled, done) {
+  return { speciesId, need, minKg, filled, done };
+}
+
+// Plan: a storm over the Kelp Reef at High Water — the harbor order board
+// asking for Moon Perch, the market hot on them, rain in the sky.
 function stagePlan(world) {
   world.phase = 'plan';
   world.day = 2;
@@ -44,13 +49,21 @@ function stagePlan(world) {
   world.coins = 140;
   world.dayCatches = 3;
   world.gear.rod = 1;
+  world.orders = [
+    setOrder('moonperch', 2, 0, 1, false),
+    setOrder('ember', 1, 2.2, 0, false),
+    setOrder('lanternfish', 1, 0, 0, false),
+  ];
+  world.market.moonperch = 1.2;
+  world.market.ember = 1.1;
+  world.market.glassgar = 0.9;
   giveFish(world, 'copperfin', 0.9, 560);
-  giveFish(world, 'moonperch', 1.7, 700);
+  giveFish(world, 'moonperch', 1.7, 700, true);
   settle(world, 1.2);
 }
 
-// Fight (the cover): an Ember Snapper surging clean out of the water on a
-// falling tide, line taut, tension deep in the red.
+// Fight (the cover): an Ember Snapper surging clean out of the water off a
+// PERFECT STRIKE, line taut, tension deep in the red.
 function stageFight(world) {
   world.phase = 'plan';
   world.day = 2;
@@ -66,7 +79,13 @@ function stageFight(world) {
   giveFish(world, 'moonperch', 1.8, 640);
   giveFish(world, 'copperfin', 0.9, 780);
   giveFish(world, 'stonebass', 3.4, 905);
+  world.orders = [
+    setOrder('ember', 1, 2.2, 0, false),
+    setOrder('moonperch', 2, 0, 2, true),
+    setOrder('runner', 1, 0, 0, false),
+  ];
   world.cast = { dist: 7.4, bobberDip: 0, drift: 1.4 };
+  world.perfectFlash = 1.2;
   world.fight = {
     speciesId: 'ember',
     kg: 2.9,
@@ -81,6 +100,8 @@ function stageFight(world) {
     leapT: FIGHT.leapSec * 0.5,
     depth: 0.3,
     pull: 6.2,
+    perfect: true,
+    legend: false,
   };
   world.phase = 'fight';
   settle(world, 0.12, true);
@@ -118,11 +139,11 @@ function stageFight(world) {
   }
 }
 
-// Catch: the Abyss Lanternfish, new to the collection, over a catch log
-// strip showing the whole day — three sold, three still in the hold.
+// Catch: the Old Grandfather landed at last — LEGEND LANDED, a clean catch
+// off a perfect strike that also fills the day's stretch order.
 function stageCatch(world) {
   world.phase = 'plan';
-  world.day = 3;
+  world.day = 4;
   world.minute = 1010; // 16:50, Falling Tide
   world.zone = 2;
   world.bait = 'squid';
@@ -132,26 +153,38 @@ function stageCatch(world) {
   world.dayCatches = 6;
   world.gear.rod = 1;
   world.gear.lantern = true;
+  world.orders = [
+    setOrder('moonperch', 2, 0, 2, true),
+    setOrder('ember', 1, 2.2, 0, false),
+    setOrder('grandfather', 1, 0, 0, false),
+  ];
+  world.market.grandfather = 1.15;
   giveSale(world, 'runner', 4.2, 96, 13, 0.88);
   giveSale(world, 'eel', 2.6, 71, 7, 0.91);
-  giveSale(world, 'copperfin', 1.1, 9, 1, 0.9);
+  giveSale(world, 'moonperch', 1.9, 25, 2, 0.9, 15, true);
   giveFish(world, 'ember', 2.2, 940);
-  giveFish(world, 'moonperch', 1.9, 965);
-  giveFish(world, 'lanternfish', 1.1, 1006);
+  giveFish(world, 'lanternfish', 1.1, 985);
+  giveFish(world, 'grandfather', 14.2, 1006, true);
+  world.phase = 'card';
+  settle(world, 0.4);
+  // Price the card from the game's own value rule at the settled minute,
+  // so the card and the catch log agree to the coin.
+  const legendFish = world.hold[world.hold.length - 1];
   world.card = {
-    speciesId: 'lanternfish',
-    kg: 1.1,
-    value: 65,
+    speciesId: 'grandfather',
+    kg: 14.2,
+    value: valueOf(world, legendFish),
     isNew: true,
     isRecord: true,
     kept: true,
+    clean: true,
+    legend: true,
+    order: true,
   };
-  world.phase = 'card';
-  settle(world, 0.4);
 }
 
-// Shop: market hour on day 3 — the DAY LEDGER beside the harbor shop,
-// three fish sold, four draining in the hold, license progress showing.
+// Shop: market hour on day 3 — the DAY LEDGER beside the harbor shop, an
+// order bonus banked, market drift on the rows, license progress showing.
 function stageShop(world) {
   world.phase = 'plan';
   world.day = 3;
@@ -170,11 +203,20 @@ function stageShop(world) {
     { day: 1, catches: 7, earned: 96, scraps: 0, spoilage: 18 },
     { day: 2, catches: 9, earned: 178, scraps: 12, spoilage: 31 },
   ];
-  giveSale(world, 'stonebass', 4.1, 52, 9, 0.85);
-  giveSale(world, 'moonperch', 2.0, 24, 4, 0.86);
-  giveSale(world, 'runner', 5.2, 118, 17, 0.87);
-  world.dayEarned = 194;
-  giveFish(world, 'ember', 3.1, 860);
+  world.orders = [
+    setOrder('stonebass', 2, 0, 2, true),
+    setOrder('ember', 1, 2.5, 0, false),
+    setOrder('lanternfish', 1, 0, 0, false),
+  ];
+  world.market.runner = 1.25;
+  world.market.ember = 1.15;
+  world.market.copperfin = 0.9;
+  world.market.stonebass = 1.05;
+  giveSale(world, 'stonebass', 4.1, 52, 9, 0.85, 31);
+  giveSale(world, 'stonebass', 3.6, 47, 8, 0.86, 28);
+  giveSale(world, 'runner', 5.2, 118, 17, 0.87, 0, true);
+  world.dayEarned = 276;
+  giveFish(world, 'ember', 3.1, 860, true);
   giveFish(world, 'glassgar', 1.4, 950);
   giveFish(world, 'lanternfish', 1.1, 1010);
   giveFish(world, 'copperfin', 1.0, 1040);

@@ -4,14 +4,14 @@
 
 import {
   EV_BITE, EV_BUY, EV_CAST, EV_CATCH, EV_COIN, EV_DAYEND, EV_ESCAPE, EV_HOOK,
-  EV_SNAP, EV_SPLASH, STEP,
+  EV_PERFECT, EV_SNAP, EV_SPLASH, STEP,
 } from './config.js';
 import { attachInput } from './input.js';
 import { draw } from './render.js';
 import { stageShot } from './shots.js';
 import {
   initSound, playBite, playBuy, playCast, playCatch, playCoin, playDayEnd,
-  playEscape, playHook, playSnap, playSplash, setReel,
+  playEscape, playHook, playPerfect, playSnap, playSplash, setReel,
 } from './sound.js';
 import { createWorld, step } from './world.js';
 
@@ -36,6 +36,7 @@ function playEvents(events) {
   if (events & EV_CAST) playCast();
   if (events & EV_BITE) playBite();
   if (events & EV_HOOK) playHook();
+  if (events & EV_PERFECT) playPerfect();
   if (events & EV_CATCH) playCatch();
   if (events & EV_SNAP) playSnap();
   if (events & EV_ESCAPE) playEscape();

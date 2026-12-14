@@ -8,7 +8,8 @@
 
 import { BAITS, CAMPAIGN_DAYS, COOLERS, FIELD, FIGHT, LICENSE_PRICE, RODS, ZONES } from './config.js';
 import { bobberX, fightModeLabel, safeTension } from './fight.js';
-import { dayLedgerRows, drawDayLedgerPanel, drawLedgerBook, holdValue } from './ledger.js';
+import { dayLedgerRows, drawDayLedgerPanel, drawLedgerBook, freshnessOf, holdValue, spoilageLossToday } from './ledger.js';
+import { marketText, matchingOrder, orderProgressText, orderText } from './orders.js';
 import { drawHarborShop } from './shop.js';
 import { drawSpeciesFish, speciesById } from './species.js';
 import { TIDES, tideWindowText } from './tides.js';
@@ -359,7 +360,7 @@ function drawFightFish(ctx, world) {
   ctx.translate(pos.x, pos.y);
   ctx.rotate(pos.rot);
   ctx.translate(-pos.x, -pos.y);
-  const scale = 1.15 + (fight.kg / species.kg[1]) * 0.85;
+  const scale = (1.35 + (fight.kg / species.kg[1]) * 0.95) * (fight.legend ? 1.25 : 1);
   drawSpeciesFish(ctx, species, pos.x, pos.y, scale, -1, world.time * 9);
   ctx.restore();
 }
@@ -462,7 +463,12 @@ function drawPlanPanel(ctx, world) {
     ctx.fill();
     drawSpeciesFish(ctx, species, x + 34, ry + 10, 0.46, 1, 1.3, entry.biting ? 1 : 0.45);
     drawText(ctx, species.name, x + 60, ry + 10, 13.5, entry.biting ? INK : DIM, 'left', '700');
-    drawText(ctx, entry.biting ? 'BITING' : `bites ${species.tides.map((t) => TIDE_SHORT[t]).join('/')}`, x + w - 18, ry + 10, 11.5, entry.biting ? GOLD : DIM, 'right', '700');
+    const drift = marketText(world, species.id);
+    const wanted = world.orders.some((o) => !o.done && o.speciesId === species.id);
+    const rightText = wanted
+      ? (entry.biting ? `ORDER · BITING ${drift}` : `ORDER · ${drift}`)
+      : (entry.biting ? `BITING ${drift}` : `bites ${species.tides.map((t) => TIDE_SHORT[t]).join('/')}`);
+    drawText(ctx, rightText, x + w - 18, ry + 10, 11.5, wanted ? '#7fe8a8' : entry.biting ? GOLD : DIM, 'right', '800');
   });
 
   drawText(ctx, 'BAIT  (Q/W/E)', x + 14, y + 378, 13, GOLD, 'left', '800');
@@ -478,6 +484,52 @@ function drawPlanPanel(ctx, world) {
   });
 }
 
+// The harbor order board: today's three contracts, each worth +60% on the
+// fish that fills it. It hangs over the open water so the plan reads in
+// one glance: orders right, water and bait left, fish below.
+function drawOrdersPanel(ctx, world) {
+  const x = 946;
+  const y = 56;
+  const w = 324;
+  const h = 148;
+  drawPanel(ctx, x, y, w, h);
+  drawText(ctx, 'HARBOR ORDERS', x + 14, y + 18, 15, GOLD, 'left', '900');
+  drawText(ctx, '+60% bonus', x + w - 14, y + 18, 13, '#7fe8a8', 'right', '800');
+  world.orders.forEach((order, i) => {
+    const ry = y + 28 + i * 36;
+    const species = speciesById.get(order.speciesId);
+    ctx.fillStyle = order.done ? 'rgba(127,232,168,0.12)' : 'rgba(255,255,255,0.05)';
+    ctx.beginPath();
+    ctx.roundRect(x + 10, ry, w - 20, 32, 6);
+    ctx.fill();
+    drawSpeciesFish(ctx, species, x + 36, ry + 16, 0.55, 1, 1.3, order.done ? 0.5 : 1);
+    drawText(ctx, orderText(order), x + 64, ry + 16, 14.5, order.done ? DIM : INK, 'left', '700');
+    drawText(ctx, orderProgressText(order), x + w - 20, ry + 16, 13.5, order.done ? '#7fe8a8' : GOLD, 'right', '900');
+  });
+  drawText(ctx, 'sell a matching fish to bank the bonus', x + w / 2, y + h - 10, 11.5, DIM, 'center', '600');
+}
+
+// The hold strip: every fish aboard with its freshness draining, so the
+// spoilage bill is visible while there is still time to sell.
+function drawHoldStrip(ctx, world) {
+  if (world.hold.length === 0) return;
+  const x = 430;
+  const y = 404;
+  const w = 830;
+  drawPanel(ctx, x, y, w, 40);
+  drawText(ctx, `HOLD ${holdValue(world)}c`, x + 14, y + 20, 14, GOLD, 'left', '900');
+  drawText(ctx, `spoilage −${spoilageLossToday(world)}c`, x + w - 14, y + 20, 13, RED, 'right', '800');
+  world.hold.slice(0, 8).forEach((fish, i) => {
+    const fx = x + 150 + i * 72;
+    const species = speciesById.get(fish.speciesId);
+    const fresh = freshnessOf(world, fish);
+    drawSpeciesFish(ctx, species, fx, y + 14, 0.5, 1, 1.4, 1);
+    if (fish.clean) drawText(ctx, '✦', fx + 16, y + 6, 12, GOLD, 'left', '900');
+    drawBar(ctx, fx - 22, y + 22, 44, 5, fresh, fresh > 0.65 ? GREEN : '#ff9a5c');
+    if (matchingOrder(world, fish)) drawText(ctx, '+60%', fx, y + 34, 10.5, '#7fe8a8', 'center', '900');
+  });
+}
+
 function drawCharge(ctx, world) {
   const x = 430;
   const y = 428;
@@ -490,16 +542,30 @@ function drawCharge(ctx, world) {
 function drawBitePrompt(ctx, world) {
   const x = bobberX(world);
   const pulse = 1 + Math.sin(world.time * 18) * 0.12;
+  // The strike ring drains with the bite window; its gold arc is the
+  // PERFECT STRIKE slice — strike while gold remains for a clean catch.
+  const windowFrac = world.bite ? Math.max(0, world.bite.window / FIGHT.hookWindowSec) : 0;
+  const perfectFrac = FIGHT.perfectWindowSec / FIGHT.hookWindowSec;
+  const inPerfect = windowFrac > 1 - perfectFrac;
   ctx.save();
   ctx.translate(x, FIELD.surfaceY - 44);
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+  ctx.beginPath();
+  ctx.arc(0, 0, 26, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = inPerfect ? GOLD : '#e84a3a';
+  ctx.beginPath();
+  ctx.arc(0, 0, 26, -Math.PI / 2, -Math.PI / 2 + windowFrac * Math.PI * 2);
+  ctx.stroke();
   ctx.scale(pulse, pulse);
-  ctx.fillStyle = '#e84a3a';
+  ctx.fillStyle = inPerfect ? GOLD : '#e84a3a';
   ctx.beginPath();
   ctx.arc(0, 0, 18, 0, Math.PI * 2);
   ctx.fill();
   drawText(ctx, '!', 0, 1, 26, '#fff', 'center', '900');
   ctx.restore();
-  drawText(ctx, 'STRIKE!  SPACE', x, FIELD.surfaceY - 78, 17, GOLD, 'center', '900');
+  drawText(ctx, inPerfect ? 'STRIKE NOW — PERFECT!' : 'STRIKE!  SPACE', x, FIELD.surfaceY - 84, 17, inPerfect ? GOLD : '#ffb3a0', 'center', '900');
 }
 
 // The arc tension gauge: a semicircular dial, green through amber to red,
@@ -556,10 +622,11 @@ function drawFightHud(ctx, world) {
   const w = 840;
   const h = 116;
 
-  // The mode banner rides above the panel, big enough to read shrunk.
-  const banner = fightModeLabel(fight.mode);
+  // The mode banner rides above the panel, big enough to read shrunk. A
+  // PERFECT STRIKE flash or the legend's name takes the banner first.
+  const banner = world.perfectFlash > 0 ? 'PERFECT STRIKE!' : fight.legend && fight.mode === 'surge' ? 'THE OLD GRANDFATHER SURGES!' : fightModeLabel(fight.mode);
   const bannerW = 60 + banner.length * 13;
-  const bannerColor = fight.mode === 'surge' ? '#e84a3a' : fight.mode === 'shake' ? '#c97e2c' : 'rgba(20,60,40,0.9)';
+  const bannerColor = world.perfectFlash > 0 ? '#b8860b' : fight.mode === 'surge' ? '#e84a3a' : fight.mode === 'shake' ? '#c97e2c' : 'rgba(20,60,40,0.9)';
   ctx.fillStyle = bannerColor;
   ctx.beginPath();
   ctx.roundRect(FIELD.width / 2 - bannerW / 2, y - 40, bannerW, 36, 18);
@@ -567,7 +634,7 @@ function drawFightHud(ctx, world) {
   drawText(ctx, banner, FIELD.width / 2, y - 21, 22, '#ffffff', 'center', '900');
 
   drawPanel(ctx, x, y, w, h);
-  drawText(ctx, `${species.name} · ${fight.kg.toFixed(1)} kg`, x + 18, y + 20, 22, INK, 'left', '800');
+  drawText(ctx, `${species.name} · ${fight.kg.toFixed(1)} kg${fight.perfect ? ' · clean catch +15%' : ''}`, x + 18, y + 20, 22, fight.legend ? GOLD : INK, 'left', '800');
   drawText(ctx, `${fight.dist.toFixed(1)} m out`, x + 18, y + 44, 16, GOLD, 'left', '700');
 
   // Thick tension bar with its red zone and safe limit, mirroring the arc.
@@ -612,15 +679,17 @@ function drawCatchCard(ctx, world) {
   const w = 520;
   const h = 248;
   drawPanel(ctx, x, y, w, h);
-  drawText(ctx, card.isNew ? 'NEW SPECIES!' : 'CAUGHT!', x + w / 2, y + 30, 27, GOLD, 'center', '900');
+  const cardTitle = card.legend ? 'LEGEND LANDED!' : card.isNew ? 'NEW SPECIES!' : 'CAUGHT!';
+  drawText(ctx, cardTitle, x + w / 2, y + 30, card.legend ? 31 : 27, GOLD, 'center', '900');
   const halo = ctx.createRadialGradient(x + w / 2, y + 106, 0, x + w / 2, y + 106, 150);
-  halo.addColorStop(0, 'rgba(127,178,232,0.28)');
+  halo.addColorStop(0, card.legend ? 'rgba(255,215,106,0.4)' : 'rgba(127,178,232,0.28)');
   halo.addColorStop(1, 'rgba(127,178,232,0)');
   ctx.fillStyle = halo;
   ctx.fillRect(x + w / 2 - 150, y + 106 - 60, 300, 120);
-  drawSpeciesFish(ctx, species, x + w / 2, y + 106, 2.3, 1, world.time * 5);
+  drawSpeciesFish(ctx, species, x + w / 2, y + 106, card.legend ? 2.7 : 2.3, 1, world.time * 5);
   drawText(ctx, species.name, x + w / 2, y + 156, 26, INK, 'center', '800');
-  drawText(ctx, `${card.kg.toFixed(1)} kg · worth ${card.value} coins${card.isRecord ? ' · personal best!' : ''}`, x + w / 2, y + 184, 17, DIM, 'center', '600');
+  const tags = [card.clean ? 'clean catch +15%' : null, card.order ? 'fills an order +60%' : null, card.isRecord ? 'personal best!' : null].filter(Boolean).join(' · ');
+  drawText(ctx, `${card.kg.toFixed(1)} kg · worth ${card.value} coins${tags ? ` · ${tags}` : ''}`, x + w / 2, y + 184, 16.5, card.order ? '#7fe8a8' : DIM, 'center', '700');
   drawText(ctx, card.kept ? species.blurb : 'Hold full — released back to the water', x + w / 2, y + 206, 15, DIM, 'center', '600');
   drawText(ctx, `caught today: ${world.dayCatches}   ·   SPACE to cast again`, x + w / 2, y + 230, 15, GOLD, 'center', '700');
 
@@ -646,15 +715,34 @@ function drawCatchCard(ctx, world) {
 function drawTitle(ctx, world) {
   ctx.fillStyle = 'rgba(6,16,28,0.45)';
   ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+  // The Old Grandfather breaches on a slow cycle behind the title — the
+  // legend the trench keeps, shown before the first cast.
+  const cycle = (world.time % 5) / 5;
+  if (cycle < 0.32) {
+    const p = cycle / 0.32;
+    const gx = 880 + p * 220;
+    const gy = FIELD.surfaceY - Math.sin(p * Math.PI) * 78;
+    ctx.save();
+    ctx.translate(gx, gy);
+    ctx.rotate(-0.5 + p * 1.0);
+    ctx.translate(-gx, -gy);
+    drawSpeciesFish(ctx, speciesById.get('grandfather'), gx, gy, 1.9, 1, world.time * 6);
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(220,245,255,0.7)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(gx - 30, FIELD.surfaceY + 2, 34 + p * 30, 8 + p * 6, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
   drawText(ctx, 'TIDE LEDGER', FIELD.width / 2, 118, 64, GOLD, 'center', '900');
-  drawText(ctx, '3 depth zones · 12 patterned species · 4 tides × 3 weathers · tension/surge fights · a hold that spoils', FIELD.width / 2, 160, 17, INK, 'center', '700');
-  drawText(ctx, 'Seven days to earn the 600-coin Harbor License. Storm wakes the trench — if your line survives it.', FIELD.width / 2, 188, 15, DIM, 'center', '600');
+  drawText(ctx, '3 depth zones · 12 patterned species · 4 tides × 3 weathers · harbor orders · tension/surge fights', FIELD.width / 2, 160, 17, INK, 'center', '700');
+  drawText(ctx, 'Seven days to earn the 600-coin Harbor License. Fill the harbor orders, beat the spoilage, land the legend.', FIELD.width / 2, 188, 15, DIM, 'center', '600');
   drawPanel(ctx, 370, 212, 540, 140);
   const lines = [
-    '1/2/3  choose water        Q/W/E  choose bait',
+    'read the harbor orders (+60%) — then 1/2/3 water, Q/W/E bait',
     'hold SPACE  charge the cast, release to throw',
-    'SPACE on the dip  strike    hold SPACE  reel',
-    'ease off in the red — too slack shakes the hook',
+    'SPACE on the dip  strike fast for a PERFECT STRIKE (+15%)',
+    'hold SPACE  reel — ease off in the red, too slack shakes loose',
     'weather turns each tide: storm = deep bites, hard fights',
     'S  shop & ledger      L  ledger book      H  head home',
   ];
@@ -675,12 +763,19 @@ function drawVerdict(ctx, world) {
     : `Seven days, ${v.earned} coins earned, license unclaimed. The tide will be back tomorrow.`,
   FIELD.width / 2, 196, 16, INK, 'center', '600');
   const found = Object.values(world.collection).filter((r) => r.count > 0).length;
-  drawText(ctx, `species found ${found}/12 · days fished ${world.ledger.length}`, FIELD.width / 2, 228, 15, DIM, 'center', '600');
+  const best = world.stats.bestSpeciesId ? ` · best ${speciesById.get(world.stats.bestSpeciesId).name} ${world.stats.bestKg.toFixed(1)} kg` : '';
+  drawText(ctx, `species found ${found}/12 · orders filled ${world.stats.ordersDone} · perfect strikes ${world.stats.perfects}${best}`, FIELD.width / 2, 228, 15, DIM, 'center', '600');
   drawText(ctx, 'SPACE — keep fishing', FIELD.width / 2, 300, 18, GOLD, 'center', '800');
 }
 
 export function draw(ctx, world) {
   world.uiRegions = [];
+  // Surge and snap shake: the whole frame judders for a beat.
+  ctx.save();
+  if (world.shake > 0) {
+    const amp = world.shake * 14;
+    ctx.translate(Math.sin(world.time * 91) * amp, Math.cos(world.time * 113) * amp * 0.6);
+  }
   drawSky(ctx, world);
   drawWater(ctx, world);
   for (const fish of world.ambient) {
@@ -693,10 +788,15 @@ export function draw(ctx, world) {
 
   if (world.phase === 'title') {
     drawTitle(ctx, world);
+    ctx.restore();
     return;
   }
   drawTopBar(ctx, world);
-  if (world.phase === 'plan' && !world.shopOpen && !world.logOpen) drawPlanPanel(ctx, world);
+  if (world.phase === 'plan' && !world.shopOpen && !world.logOpen) {
+    drawPlanPanel(ctx, world);
+    drawOrdersPanel(ctx, world);
+    drawHoldStrip(ctx, world);
+  }
   if (world.phase === 'charge') drawCharge(ctx, world);
   if (world.phase === 'bite') drawBitePrompt(ctx, world);
   if (world.phase === 'fight') drawFightHud(ctx, world);
@@ -710,8 +810,11 @@ export function draw(ctx, world) {
 
   if (world.messageT > 0 && world.message) {
     const w = Math.min(900, 40 + world.message.length * 7.4);
-    drawPanel(ctx, (FIELD.width - w) / 2, 446, w, 28);
-    drawText(ctx, world.message, FIELD.width / 2, 460, 13.5, INK, 'center', '600');
+    // During a fight the message rides under the top bar so it never
+    // covers the tension HUD.
+    const msgY = world.phase === 'fight' ? 56 : 446;
+    drawPanel(ctx, (FIELD.width - w) / 2, msgY, w, 28);
+    drawText(ctx, world.message, FIELD.width / 2, msgY + 14, 13.5, INK, 'center', '600');
   }
   if (world.phase === 'plan' && !world.shopOpen && !world.logOpen) {
     drawText(ctx, 'hold SPACE to cast · S shop & ledger · L ledger book', FIELD.width - 14, 464, 13, 'rgba(234,244,255,0.8)', 'right', '600');
@@ -719,4 +822,5 @@ export function draw(ctx, world) {
   if (world.phase === 'wait') {
     drawText(ctx, 'watch the bobber…', bobberX(world), FIELD.surfaceY - 34, 14, 'rgba(234,244,255,0.85)', 'center', '700');
   }
+  ctx.restore();
 }

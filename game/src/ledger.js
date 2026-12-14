@@ -7,7 +7,8 @@
 // collection. The season's goal sits at the foot of both: 600 coins for
 // the Harbor License before day 7 ends.
 
-import { CAMPAIGN_DAYS, COOLERS, LICENSE_PRICE, ZONES } from './config.js';
+import { CAMPAIGN_DAYS, CLEAN_BONUS, COOLERS, LICENSE_PRICE, ZONES } from './config.js';
+import { marketOf, marketText } from './orders.js';
 import { SPECIES, drawSpeciesFish, speciesById } from './species.js';
 import { DIM, GOLD, GREEN, INK, RED, addRegion, drawBar, drawPanel, drawText } from './ui.js';
 
@@ -19,13 +20,16 @@ export function freshnessOf(world, fish) {
   return Math.max(0.3, Math.min(1, 1 - aged * decay));
 }
 
-export function fullValueOf(fish) {
+// Full-freshness value: weight × species price × today's market drift,
+// plus 15% for a clean catch landed off a PERFECT STRIKE.
+export function fullValueOf(world, fish) {
   const species = speciesById.get(fish.speciesId);
-  return Math.max(1, Math.round(fish.kg * species.price));
+  const cleanMult = fish.clean ? 1 + CLEAN_BONUS : 1;
+  return Math.max(1, Math.round(fish.kg * species.price * marketOf(world, fish.speciesId) * cleanMult));
 }
 
 export function valueOf(world, fish) {
-  return Math.max(1, Math.round(fullValueOf(fish) * freshnessOf(world, fish)));
+  return Math.max(1, Math.round(fullValueOf(world, fish) * freshnessOf(world, fish)));
 }
 
 export function holdValue(world) {
@@ -40,6 +44,8 @@ export function dayLedgerRows(world) {
     kg: sale.kg,
     fresh: sale.fresh,
     value: sale.value,
+    bonus: sale.bonus || 0,
+    clean: !!sale.clean,
     sold: true,
   }));
   const held = world.hold.map((fish) => ({
@@ -47,21 +53,28 @@ export function dayLedgerRows(world) {
     kg: fish.kg,
     fresh: freshnessOf(world, fish),
     value: valueOf(world, fish),
+    bonus: 0,
+    clean: !!fish.clean,
     sold: false,
   }));
   return [...sold, ...held];
 }
 
 export function soldTodayTotal(world) {
-  return world.daySales.reduce((sum, sale) => sum + sale.value, 0);
+  return world.daySales.reduce((sum, sale) => sum + sale.value + (sale.bonus || 0), 0);
 }
 
 // Coins spoilage has cost today: the freshness already lost on sold fish,
 // plus the freshness draining off the hold right now.
 export function spoilageLossToday(world) {
   const soldLoss = world.daySales.reduce((sum, sale) => sum + sale.loss, 0);
-  const holdLoss = world.hold.reduce((sum, fish) => sum + (fullValueOf(fish) - valueOf(world, fish)), 0);
+  const holdLoss = world.hold.reduce((sum, fish) => sum + (fullValueOf(world, fish) - valueOf(world, fish)), 0);
   return soldLoss + holdLoss;
+}
+
+// Order bonuses banked today, shown as their own ledger line.
+export function orderBonusToday(world) {
+  return world.daySales.reduce((sum, sale) => sum + (sale.bonus || 0), 0);
 }
 
 export function licenseProgress(world) {
@@ -78,8 +91,8 @@ export function closeDayLedger(world) {
   let scraps = 0;
   let scrapLoss = 0;
   if (world.hold.length > 0) {
-    scraps = world.hold.reduce((sum, fish) => sum + Math.max(1, Math.round(fullValueOf(fish) * 0.3)), 0);
-    scrapLoss = world.hold.reduce((sum, fish) => sum + fullValueOf(fish), 0) - scraps;
+    scraps = world.hold.reduce((sum, fish) => sum + Math.max(1, Math.round(fullValueOf(world, fish) * 0.3)), 0);
+    scrapLoss = world.hold.reduce((sum, fish) => sum + fullValueOf(world, fish), 0) - scraps;
     world.coins += scraps;
     world.totalEarned += scraps;
     world.dayEarned += scraps;
@@ -105,7 +118,8 @@ export function drawDayLedgerPanel(ctx, world, x, y, w, h) {
   drawText(ctx, `Day ${world.day} of ${CAMPAIGN_DAYS}`, x + w - 16, y + 22, 15, DIM, 'right', '700');
 
   drawText(ctx, 'FISH', x + 16, y + 48, 12, DIM, 'left', '800');
-  drawText(ctx, 'KG', x + w - 150, y + 48, 12, DIM, 'right', '800');
+  drawText(ctx, 'MKT', x + w - 172, y + 48, 12, DIM, 'right', '800');
+  drawText(ctx, 'KG', x + w - 140, y + 48, 12, DIM, 'right', '800');
   drawText(ctx, 'FRESH', x + w - 92, y + 48, 12, DIM, 'right', '800');
   drawText(ctx, 'VALUE', x + w - 16, y + 48, 12, DIM, 'right', '800');
 
@@ -117,25 +131,29 @@ export function drawDayLedgerPanel(ctx, world, x, y, w, h) {
     const ry = y + 72 + i * 28;
     const species = speciesById.get(row.speciesId);
     drawSpeciesFish(ctx, species, x + 36, ry, 0.52, 1, 1.4, row.sold ? 0.45 : 1);
-    drawText(ctx, species.name, x + 66, ry, 15, row.sold ? DIM : INK, 'left', '700');
-    drawText(ctx, row.kg.toFixed(1), x + w - 150, ry, 14, INK, 'right', '600');
+    drawText(ctx, species.name + (row.clean ? ' ✦' : ''), x + 62, ry, 13.5, row.sold ? DIM : INK, 'left', '700');
+    const drift = marketText(world, row.speciesId);
+    drawText(ctx, drift, x + w - 172, ry, 12.5, drift.startsWith('+') ? GREEN : drift.startsWith('−') ? RED : DIM, 'right', '700');
+    drawText(ctx, row.kg.toFixed(1), x + w - 140, ry, 14, INK, 'right', '600');
     const freshPct = Math.round(row.fresh * 100);
     drawText(ctx, `${freshPct}%`, x + w - 92, ry, 14, row.fresh > 0.65 ? GREEN : '#ff9a5c', 'right', '700');
-    drawText(ctx, row.sold ? `SOLD ${row.value}c` : `${row.value}c`, x + w - 16, ry, 14, row.sold ? DIM : GOLD, 'right', '800');
+    drawText(ctx, row.sold ? `SOLD ${row.value + row.bonus}c` : `${row.value}c`, x + w - 16, ry, 14, row.sold ? DIM : GOLD, 'right', '800');
   });
 
-  const totalsY = y + h - 128;
+  const totalsY = y + h - 140;
   drawText(ctx, `Sold today`, x + 16, totalsY, 16, INK, 'left', '600');
   drawText(ctx, `+${soldTodayTotal(world)}c`, x + w - 16, totalsY, 17, GOLD, 'right', '800');
-  drawText(ctx, `In hold now`, x + 16, totalsY + 26, 16, INK, 'left', '600');
-  drawText(ctx, `${holdValue(world)}c`, x + w - 16, totalsY + 26, 17, INK, 'right', '800');
-  drawText(ctx, `Spoilage loss`, x + 16, totalsY + 52, 16, INK, 'left', '600');
-  drawText(ctx, `−${spoilageLossToday(world)}c`, x + w - 16, totalsY + 52, 17, RED, 'right', '800');
+  drawText(ctx, `Order bonuses`, x + 16, totalsY + 23, 16, INK, 'left', '600');
+  drawText(ctx, `+${orderBonusToday(world)}c`, x + w - 16, totalsY + 23, 17, GREEN, 'right', '800');
+  drawText(ctx, `In hold now`, x + 16, totalsY + 46, 16, INK, 'left', '600');
+  drawText(ctx, `${holdValue(world)}c`, x + w - 16, totalsY + 46, 17, INK, 'right', '800');
+  drawText(ctx, `Spoilage loss`, x + 16, totalsY + 69, 16, INK, 'left', '600');
+  drawText(ctx, `−${spoilageLossToday(world)}c`, x + w - 16, totalsY + 69, 17, RED, 'right', '800');
 
   const license = licenseProgress(world);
-  drawText(ctx, `LICENSE ${license.held}/${license.price}`, x + 16, totalsY + 80, 14, GOLD, 'left', '800');
-  drawBar(ctx, x + 16, totalsY + 92, w - 32, 10, license.frac, GOLD);
-  drawText(ctx, `${seasonDaysLeft(world)} days left after today · season earned ${world.totalEarned}c`, x + 16, totalsY + 116, 13, DIM, 'left', '600');
+  drawText(ctx, `LICENSE ${license.held}/${license.price}`, x + 16, totalsY + 94, 14, GOLD, 'left', '800');
+  drawBar(ctx, x + 16, totalsY + 105, w - 32, 10, license.frac, GOLD);
+  drawText(ctx, `${seasonDaysLeft(world)} days left after today · season earned ${world.totalEarned}c`, x + 16, totalsY + 127, 13, DIM, 'left', '600');
 }
 
 // The ledger book (L): closed days and the 12-species collection, each

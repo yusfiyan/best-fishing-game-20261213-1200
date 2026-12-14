@@ -25,19 +25,21 @@ export function safeTension(world) {
 
 export function fightModeLabel(mode) {
   if (mode === 'surge') return 'SURGE — ease off!';
+  if (mode === 'legend') return 'THE OLD GRANDFATHER!';
   if (mode === 'shake') return 'SHAKING — keep tension on!';
   if (mode === 'rest') return 'resting — reel now!';
   return 'running — hold steady';
 }
 
-export function startFight(world, species, kg, hooks) {
+export function startFight(world, species, kg, hooks, perfect = false) {
   const sizeFactor = 0.7 + (kg / species.kg[1]) * 0.6;
+  const legend = species.id === 'grandfather';
   world.fight = {
     speciesId: species.id,
     kg,
     dist: world.cast.dist,
     tension: 34,
-    stamina: species.strength * 14 * sizeFactor,
+    stamina: species.strength * 14 * sizeFactor * (perfect ? 0.72 : 1),
     staminaMax: species.strength * 14 * sizeFactor,
     hook: 100,
     mode: 'run',
@@ -46,10 +48,17 @@ export function startFight(world, species, kg, hooks) {
     leapT: 0,
     depth: 0.75,
     pull: species.strength * sizeFactor,
+    perfect,
+    legend,
   };
   world.phase = 'fight';
-  hooks.splash(world, bobberX(world), 152, 10, 70);
-  hooks.say(world, `${species.name} on! Hold to reel — ease off when the meter reddens.`);
+  hooks.splash(world, bobberX(world), 152, legend ? 22 : 10, 70);
+  if (legend) world.shake = 0.35;
+  hooks.say(world, legend
+    ? 'THE OLD GRANDFATHER! The trench legend is on your line — hold steady!'
+    : perfect
+      ? `PERFECT STRIKE! ${species.name} on, already tired. Reel it in.`
+      : `${species.name} on! Hold to reel — ease off when the meter reddens.`);
 }
 
 export function nextFightMode(world, hooks) {
@@ -59,16 +68,19 @@ export function nextFightMode(world, hooks) {
     ['run', fight.speciesId === 'ray' ? 5 : 4],
     ['rest', tired ? 6 : 2.2],
     ['shake', fight.speciesId === 'eel' ? 4.5 : 2],
-    ['surge', fight.speciesId === 'glassgar' || fight.speciesId === 'runner' ? 4 : 1.6],
+    ['surge', fight.legend ? 4.5 : fight.speciesId === 'glassgar' || fight.speciesId === 'runner' ? 4 : 1.6],
   ];
   const mode = world.rng.pickWeighted(table, (entry) => entry[1])[0];
   fight.mode = mode;
   fight.modeT = mode === 'surge' ? world.rng.range(0.6, 0.95)
     : mode === 'shake' ? world.rng.range(0.9, 1.4)
     : world.rng.range(1.4, 2.8);
-  if (mode === 'surge' && fight.dist < 9 && world.rng.chance(0.7)) {
-    fight.leapT = FIGHT.leapSec;
-    hooks.splash(world, bobberX(world), 152, 16, 90);
+  if (mode === 'surge') {
+    world.shake = Math.max(world.shake, 0.22);
+    if (fight.dist < 9 && world.rng.chance(fight.legend ? 0.92 : 0.7)) {
+      fight.leapT = FIGHT.leapSec;
+      hooks.splash(world, bobberX(world), 152, fight.legend ? 26 : 16, 90);
+    }
   }
 }
 
@@ -124,6 +136,7 @@ export function stepFight(world, dt, hooks) {
   if (fight.tension > safeTension(world)) {
     fight.snapT += dt;
     if (fight.snapT > 0.35) {
+      world.shake = 0.4;
       hooks.lose(world, true);
       return;
     }

@@ -7,6 +7,7 @@
 
 import { BAITS, COOLERS, EV_BUY, EV_COIN, LANTERN, LICENSE_PRICE, LINES, RODS } from './config.js';
 import { freshnessOf, fullValueOf, holdValue, valueOf } from './ledger.js';
+import { fillOrder, orderProgressText, orderText } from './orders.js';
 import { DIM, GOLD, INK, addRegion, drawPanel, drawText } from './ui.js';
 
 // The 8 counter rows in display (and number-key) order.
@@ -45,20 +46,25 @@ export function shopRows(world) {
 }
 
 // Sell the whole hold at current freshness. Each fish is recorded in the
-// day ledger with the spoilage loss it carried. Returns the message to
-// show the player.
+// day ledger with the spoilage loss it carried; a fish that fills an open
+// harbor order earns its 60% bonus on top. Returns the message to show.
 export function sellHold(world) {
   if (world.hold.length === 0) return 'The hold is empty — nothing to sell.';
   let total = 0;
+  let bonusTotal = 0;
   for (const fish of world.hold) {
     const value = valueOf(world, fish);
-    total += value;
+    const bonus = fillOrder(world, fish, value);
+    total += value + bonus;
+    bonusTotal += bonus;
     world.daySales.push({
       speciesId: fish.speciesId,
       kg: fish.kg,
       fresh: freshnessOf(world, fish),
       value,
-      loss: fullValueOf(fish) - value,
+      bonus,
+      clean: !!fish.clean,
+      loss: fullValueOf(world, fish) - value,
     });
   }
   const count = world.hold.length;
@@ -67,7 +73,9 @@ export function sellHold(world) {
   world.dayEarned += total;
   world.hold = [];
   world.events |= EV_COIN;
-  return `Sold ${count} fish for ${total} coins. The ledger smiles.`;
+  return bonusTotal > 0
+    ? `Sold ${count} fish for ${total} coins — ${bonusTotal}c of it harbor-order bonus.`
+    : `Sold ${count} fish for ${total} coins. The ledger smiles.`;
 }
 
 // Buy one counter row. Returns the message to show; a license purchase
@@ -117,6 +125,8 @@ export function drawHarborShop(ctx, world, x, y, w, h) {
   drawText(ctx, 'HARBOR SHOP', x + 18, y + 24, 22, GOLD, 'left', '900');
   drawText(ctx, `${world.coins} coins`, x + w - 18, y + 24, 19, GOLD, 'right', '800');
   drawText(ctx, 'GEAR — keys 1-8 or click', x + 18, y + 52, 13, DIM, 'left', '800');
+  const ordersLine = world.orders.map((o) => `${orderText(o)} (${orderProgressText(o)})`).join('  ·  ');
+  drawText(ctx, `ORDERS +60%: ${ordersLine}`, x + w - 18, y + 52, 12.5, GOLD, 'right', '700');
 
   shopRows(world).forEach((row, i) => {
     const ry = y + 62 + i * 36;
